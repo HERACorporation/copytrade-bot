@@ -1,0 +1,66 @@
+name: Unzip ai-trader into repo root
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ai-trader.zip"
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Unzip into root
+        shell: bash
+        run: |
+          set -e
+
+          if [ ! -f "ai-trader.zip" ]; then
+            echo "ai-trader.zip not found"
+            exit 1
+          fi
+
+          rm -rf __unzip_tmp
+          mkdir -p __unzip_tmp
+
+          unzip -oq ai-trader.zip -d __unzip_tmp
+
+          shopt -s dotglob
+
+          if [ -d "__unzip_tmp/ai-trader" ]; then
+            cp -a __unzip_tmp/ai-trader/. .
+          else
+            cp -a __unzip_tmp/. .
+          fi
+
+          rm -rf __unzip_tmp
+          rm -f ai-trader.zip
+
+      - name: Commit and Push
+        shell: bash
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+            exit 0
+          fi
+
+          git commit -m "chore: unzip ai-trader.zip into repo root"
+
+          git push https://x-access-token:${GH_PAT}@github.com/${{ github.repository }}.git HEAD:main
