@@ -33,6 +33,10 @@ export class World {
   // Mobula
   traders: unknown[] = [mobulaTrader(WALLET)];
   trades: () => unknown[];
+  // DexTrading MCP payloads (the JSON inside result.content[0].text)
+  dexTraders: unknown[] = [];
+  dexReport: unknown = null;
+  dexCoins: unknown[] = [];
   // chain
   head = 1000;
   logs: Log[] = [];
@@ -98,6 +102,15 @@ export class World {
     net.on('honeypot.is', () => this.honeypot());
     net.on('api.mobula.io/api/2/token/trader-positions', () => ({ data: this.traders }));
     net.on('api.mobula.io/api/2/wallet/trades', () => ({ data: this.trades() }));
+    net.on('dextrading.com/api/mcp', (call) => {
+      const name = call.body?.params?.name;
+      const payload = name === 'find_traders_to_copy'
+        ? { traders: this.dexTraders }
+        : name === 'trader_report_card'
+          ? { reportCard: this.dexReport }
+          : { coins: this.dexCoins };
+      return { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } };
+    });
     net.on('api.telegram.org', (call) => {
       if (this.telegramStatus !== 200) return new Response('{}', { status: this.telegramStatus });
       if (call.url.endsWith('/sendMessage')) this.sent.push({ chat: call.body.chat_id, text: call.body.text, parse_mode: call.body.parse_mode });

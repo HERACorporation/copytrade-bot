@@ -12,6 +12,7 @@ import { all, exec, one } from '../db.ts';
 import { dur, esc, links, localTime, pct, price, short, usd } from '../format.ts';
 import { checkSecurity } from '../sources/security.ts';
 import { fetchMarkets } from '../sources/dexscreener.ts';
+import { smartMoneyTokens } from '../sources/dextrading.ts';
 import { trendingTokens } from '../sources/geckoterminal.ts';
 import { makeDextools } from '../sources/dextools.ts';
 import type { Env } from '../types.ts';
@@ -58,7 +59,7 @@ const HELP = [
   '/filters — همه‌ی آستانه‌ها',
   '<code>/set NAME VALUE</code> تغییر یک آستانه · <code>/reset [NAME]</code> بازگشت به پیش‌فرض',
   '',
-  '/selftest — بررسی اتصال به DexScreener، GeckoTerminal، GoPlus، honeypot.is، Mobula و RPC',
+  '/selftest — بررسی اتصال به DexScreener، GeckoTerminal، DexTrading، GoPlus، honeypot.is، Mobula و RPC',
 ].join('\n');
 
 const ago = (ctx: Ctx, key: string): string => {
@@ -105,7 +106,7 @@ async function status(ctx: Ctx): Promise<string> {
   }
   const missing: string[] = [];
   if (!ctx.env.BSC_RPC_URL) missing.push('BSC_RPC_URL (بدون آن مانیتور کیف پول‌ها کار نمی‌کند)');
-  if (!ctx.env.MOBULA_API_KEY) missing.push('MOBULA_API_KEY (بدون آن کشف کیف پول کار نمی‌کند)');
+  if (!ctx.env.MOBULA_API_KEY) missing.push('MOBULA_API_KEY (کشف کیف پول با DexTrading انجام می‌شود)');
   if (money.mode === 'live' && !ctx.env.PRIVATE_KEY) missing.push('PRIVATE_KEY (برای حالت live)');
   if (missing.length > 0) lines.push('', '❗ تنظیم نشده:', ...missing.map((m) => `• ${m}`));
   return lines.join('\n');
@@ -118,7 +119,7 @@ const walletLink = (a: string): string => `<a href="${links.wallet(a)}">${short(
 async function wallets(ctx: Ctx, args: string[]): Promise<string> {
   const n = Math.min(30, Math.max(1, Number(args[0]) || 15));
   const rows = await all<WalletRowFull>(ctx.db, `SELECT * FROM wallets WHERE status IN ('watching', 'paused') ORDER BY score DESC LIMIT ?`, n);
-  if (rows.length === 0) return 'هنوز کیف پولی در واچ‌لیست نیست. کشف کیف پول‌ها در چرخه‌ی ۱۰ دقیقه‌ای انجام می‌شود (نیاز به MOBULA_API_KEY). با <code>/add 0x…</code> هم می‌توانید دستی اضافه کنید.';
+  if (rows.length === 0) return 'هنوز کیف پولی در واچ‌لیست نیست. کشف کیف پول‌ها در چرخه‌ی ۱۰ دقیقه‌ای انجام می‌شود (با Mobula، یا بدون آن با DexTrading). با <code>/add 0x…</code> هم می‌توانید دستی اضافه کنید.';
   const lines = [`👛 <b>واچ‌لیست</b> (${rows.length} کیف پول برتر)`];
   rows.forEach((w, i) => {
     const stats = w.source === 'manual' && w.win_rate === null ? 'اضافه‌شده‌ی دستی' : `Win ${((w.win_rate ?? 0) * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ${w.closed_tokens ?? 0} توکن`;
@@ -312,6 +313,10 @@ async function selftest(ctx: Ctx): Promise<string> {
     const found = await trendingTokens(ctx.budget, '1h');
     if (found.length === 0) throw new Error('پاسخ خالی');
     return `${found.length} توکن`;
+  });
+  await check('DexTrading (پشتیبان)', async () => {
+    const found = await smartMoneyTokens(ctx.budget);
+    return found.length === 0 ? 'وصل است، لیست خالی' : `${found.length} توکن`;
   });
   await check('DexScreener (بازار)', async () => {
     const m = (await fetchMarkets(ctx.budget, [CAKE])).get(CAKE);

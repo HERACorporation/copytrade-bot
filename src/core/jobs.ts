@@ -8,7 +8,7 @@ import { monitorWallets } from './monitor.ts';
 import { managePositions } from './positions.ts';
 import { maybeDailyReport, sendPeriodicReport, type CycleSummary } from './report.ts';
 import { evaluateSignals } from './signals.ts';
-import { analyzeWallets, makeMobula, queueWalletsFromTokens } from './wallets.ts';
+import { analyzeWallets, dexFeed, makeMobula, mobulaFeed, queueWalletsFromDex, queueWalletsFromTokens } from './wallets.ts';
 
 /** Runs one phase. A failing phase is noted (and reported once an hour) but never stops the phases after it. */
 export async function phase<T>(ctx: Ctx, name: string, body: () => Promise<T>): Promise<T | undefined> {
@@ -50,10 +50,13 @@ export function runCycle(env: Env, now: number = Date.now()): Promise<Ctx | null
       const summary: CycleSummary = {};
       summary.discovery = await phase(ctx, 'discovery', () => discoverTokens(ctx));
       const mobula = makeMobula(ctx);
-      if (!mobula) note(ctx, 'MOBULA_API_KEY is not set: wallet discovery is off');
-      else {
+      if (mobula) {
         summary.queued = await phase(ctx, 'wallet-queue', () => queueWalletsFromTokens(ctx, mobula));
-        summary.analysis = await phase(ctx, 'wallet-analysis', () => analyzeWallets(ctx, mobula));
+        summary.analysis = await phase(ctx, 'wallet-analysis', () => analyzeWallets(ctx, mobulaFeed(ctx, mobula)));
+      } else {
+        note(ctx, 'MOBULA_API_KEY is not set: wallet discovery uses DexTrading');
+        summary.queued = await phase(ctx, 'wallet-queue', () => queueWalletsFromDex(ctx));
+        summary.analysis = await phase(ctx, 'wallet-analysis', () => analyzeWallets(ctx, dexFeed(ctx)));
       }
       await phase(ctx, 'housekeeping', () => housekeeping(ctx));
       await phase(ctx, 'report', async () => {

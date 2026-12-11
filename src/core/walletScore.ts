@@ -55,6 +55,38 @@ export function judgeWallet(m: WalletMetrics, f: Filters, now: number): WalletVe
   return { ok: reasons.length === 0, score, reasons };
 }
 
+/**
+ * DexTrading's report card does not include wallet age, active days, win streak or a 90-day
+ * closed-token count. Those failures are dropped. A handful of closed coins still rejects.
+ */
+export function withoutUnmeasuredDexReasons(reasons: string[], closedTokens: number): string[] {
+  return reasons.filter((reason) => {
+    if (/^wallet age /.test(reason)) return false;
+    if (/^\d+ active days /.test(reason)) return false;
+    if (/^profitable days /.test(reason)) return false;
+    if (/^best win streak /.test(reason)) return false;
+    if (/trades per active day/.test(reason)) return false;
+    if (/^only \d+ closed tokens /.test(reason) && closedTokens >= 4) return false;
+    return true;
+  });
+}
+
+/** Points scoreWallet assigns to profitable-day ratio (10), win streak (10) and active days (5). */
+const DEX_UNMEASURED_POINTS = 25;
+
+/** Stretch a score that had those three buckets stuck at zero back onto 0..100. */
+export function rescaleDexScore(score: number): number {
+  const scale = 100 / (100 - DEX_UNMEASURED_POINTS);
+  return Math.round(Math.min(100, Math.max(0, score) * scale) * 10) / 10;
+}
+
+export function applyDexPartial(verdict: WalletVerdict, closedTokens: number, f: Filters): WalletVerdict {
+  const score = rescaleDexScore(verdict.score);
+  const reasons = withoutUnmeasuredDexReasons(verdict.reasons, closedTokens).filter((reason) => !/^score /.test(reason));
+  if (reasons.length === 0 && score < f.MIN_SCORE) reasons.push(`score ${score} < ${f.MIN_SCORE}`);
+  return { ok: reasons.length === 0, score, reasons };
+}
+
 // Mobula labels that mean "not a person we can copy".
 export const BAD_LABELS = new Set(['sniper', 'insider', 'bundler', 'dev', 'liquidityPool', 'locker', 'freshTrader', 'freshTrader30d']);
 

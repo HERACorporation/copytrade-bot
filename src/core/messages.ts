@@ -37,7 +37,8 @@ export function msgWalletAdded(address: string, score: number, m: WalletMetrics)
     `• PnL تحقق‌یافته: <b>${usd(m.realizedPnlUsd)}</b> | ROI: ${pct(m.roi * 100)}`,
     `• بُردهای بالای +۵۰٪: ${m.bigWins} | بیشترین برد پشت‌سرهم: ${m.winStreak}`,
     `• روز فعال: ${m.activeDays} | سن کیف پول: ${m.walletAgeDays.toFixed(0)} روز | میانه نگهداری: ${holdText(m.medianHoldMin)}`,
-  ].join('\n');
+    m.labels.includes('dextrading') ? '• منبع: DexTrading (سن کیف پول، روزهای فعال و استریک در این گزارش نیست)' : '',
+  ].filter((line) => line !== '').join('\n');
 }
 
 export function msgWalletDropped(address: string, score: number, reasons: string[]): string {

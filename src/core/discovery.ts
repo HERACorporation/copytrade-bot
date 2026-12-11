@@ -1,4 +1,5 @@
 import type { Filters } from '../config.ts';
+import { smartMoneyTokens } from '../sources/dextrading.ts';
 import { makeDextools } from '../sources/dextools.ts';
 import { fetchMarkets } from '../sources/dexscreener.ts';
 import { trendingTokens } from '../sources/geckoterminal.ts';
@@ -36,7 +37,8 @@ export function pumpStrength(m: TokenMarket, f: Filters): number {
 /**
  * Stage 1. Finds tokens that pumped, are old enough, liquid, and pass the security checks.
  * Sources: GeckoTerminal trending pools (free) and, when a key is set, DEXTools rankings.
- * Market data comes from DexScreener (free).
+ * If those lists are empty, DexTrading smart-money buys are used instead.
+ * Market data comes from DexScreener (free). DexTrading does not publish pool price or liquidity.
  */
 export async function discoverTokens(ctx: Ctx): Promise<DiscoveryResult> {
   const f = ctx.cfg.filters;
@@ -55,6 +57,15 @@ export async function discoverTokens(ctx: Ctx): Promise<DiscoveryResult> {
     if (s.status === 'fulfilled') for (const a of s.value) addresses.add(a);
     else if (i < 3 || dextools) note(ctx, `${names[i]}: ${errMsg(s.reason)}`);
   });
+  if (addresses.size === 0 && ctx.budget.remaining > 0) {
+    try {
+      const extra = await smartMoneyTokens(ctx.budget);
+      for (const address of extra) addresses.add(address);
+      if (extra.length > 0) note(ctx, `DexTrading fallback: ${extra.length} smart-money tokens`);
+    } catch (error) {
+      note(ctx, `DexTrading: ${errMsg(error)}`);
+    }
+  }
   result.candidates = addresses.size;
   if (addresses.size === 0) return result;
 
