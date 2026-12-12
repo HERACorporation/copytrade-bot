@@ -25,9 +25,11 @@ jobs:
         run: |
           set -e
 
+          # Deleting the zip below is itself a push that touches the zip path, so this workflow runs once more
+          # with nothing to unzip: that is normal, not a failure.
           if [ ! -f "bsc-copytrade-bot.zip" ]; then
-            echo "ai-trader.zip not found"
-            exit 1
+            echo "bsc-copytrade-bot.zip not found - nothing to unzip"
+            exit 0
           fi
 
           rm -rf __unzip_tmp
