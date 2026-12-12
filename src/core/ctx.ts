@@ -1,7 +1,7 @@
 import { Rpc } from '../chain/rpc.ts';
 import { buildConfig, type Config } from '../config.ts';
 import { CountingDb, Kv, acquireLock, stmt } from '../db.ts';
-import { Budget, BudgetExceeded } from '../http.ts';
+import { Budget, BudgetExceeded, COOLDOWN_STREAK_MS } from '../http.ts';
 import { Outbox } from '../telegram/outbox.ts';
 import type { Env } from '../types.ts';
 import { errMsg, num } from '../util.ts';
@@ -60,6 +60,26 @@ export async function runJob(
   if (!owner) return null;
 
   const budget = new Budget(cfg.limits.subrequests);
+  budget.clock = () => now;
+  // Hosts that answered "429 too many requests" stay paused between runs: kv key cool:<host> = "<resume time>:<pause length>".
+  for (const key of kv.keys()) {
+    if (!key.startsWith('cool:')) continue;
+    const [untilText, lengthText] = (kv.get(key) ?? '').split(':');
+    const until = Number(untilText);
+    const length = Number(lengthText);
+    if (!Number.isFinite(until) || now - until > COOLDOWN_STREAK_MS) {
+      kv.del(key); // the pause is long over and the streak is forgotten
+      continue;
+    }
+    const host = key.slice(5);
+    if (until > now) budget.cooldowns.set(host, until);
+    if (Number.isFinite(length) && length > 0) {
+      budget.pauseLengths.set(host, length);
+      if (until <= now) budget.cooldowns.set(host, until); // kept so that a new 429 can see the streak
+    }
+  }
+  budget.onCooldown = (host, until, ms) => kv.set(`cool:${host}`, `${until}:${ms}`);
+  budget.onRecovered = (host) => kv.del(`cool:${host}`);
   const ctx: Ctx = { env, job: name, db, kv, cfg, budget, now, rpc: buildRpc(env, budget), out: new Outbox(), notes: [] };
   const started = Date.now();
   let failure: string | null = null;

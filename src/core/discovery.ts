@@ -1,8 +1,10 @@
 import type { Filters } from '../config.ts';
-import { smartMoneyTokens } from '../sources/dextrading.ts';
+import { BudgetExceeded, RateLimited } from '../http.ts';
 import { makeDextools } from '../sources/dextools.ts';
-import { fetchMarkets } from '../sources/dexscreener.ts';
+import { paprikaPumping } from '../sources/dexpaprika.ts';
+import { smartMoneyTokens } from '../sources/dextrading.ts';
 import { trendingTokens } from '../sources/geckoterminal.ts';
+import { fetchMarketsAny } from '../sources/markets.ts';
 import type { D1Stmt, TokenMarket } from '../types.ts';
 import { errMsg } from '../util.ts';
 import { note, type Ctx } from './ctx.ts';
@@ -36,34 +38,46 @@ export function pumpStrength(m: TokenMarket, f: Filters): number {
 
 /**
  * Stage 1. Finds tokens that pumped, are old enough, liquid, and pass the security checks.
- * Sources: GeckoTerminal trending pools (free) and, when a key is set, DEXTools rankings.
- * If those lists are empty, DexTrading smart-money buys are used instead.
- * Market data comes from DexScreener (free). DexTrading does not publish pool price or liquidity.
+ * Candidate sources: GeckoTerminal trending pools (free), DexTrading smart-money coins (free), DEXTools rankings
+ * (when a key is set), and DexPaprika's pump filter when all of those come back empty.
+ * Market data comes from DexScreener, with DexPaprika as the fallback (DexTrading has no price or liquidity).
  */
 export async function discoverTokens(ctx: Ctx): Promise<DiscoveryResult> {
   const f = ctx.cfg.filters;
   const result: DiscoveryResult = { candidates: 0, withMarket: 0, eligible: 0, checked: 0, passed: [], rejected: 0, deferred: 0 };
   const dextools = makeDextools(ctx.env, ctx.budget, f);
-
-  const names = ['GeckoTerminal 1h', 'GeckoTerminal 6h', 'GeckoTerminal 24h', 'DEXTools'];
-  const sources = await Promise.allSettled([
-    trendingTokens(ctx.budget, '1h'),
-    trendingTokens(ctx.budget, '6h'),
-    trendingTokens(ctx.budget, '24h'),
-    dextools ? dextools.rankings() : Promise.resolve([] as string[]),
-  ]);
   const addresses = new Set<string>();
-  sources.forEach((s, i) => {
-    if (s.status === 'fulfilled') for (const a of s.value) addresses.add(a);
-    else if (i < 3 || dextools) note(ctx, `${names[i]}: ${errMsg(s.reason)}`);
-  });
-  if (addresses.size === 0 && ctx.budget.remaining > 0) {
+
+  // GeckoTerminal, one window after another: the first HTTP 429 pauses the host, so the next windows cost nothing.
+  for (const window of ['1h', '6h', '24h'] as const) {
     try {
-      const extra = await smartMoneyTokens(ctx.budget);
-      for (const address of extra) addresses.add(address);
-      if (extra.length > 0) note(ctx, `DexTrading fallback: ${extra.length} smart-money tokens`);
+      for (const address of await trendingTokens(ctx.budget, window)) addresses.add(address);
     } catch (error) {
-      note(ctx, `DexTrading: ${errMsg(error)}`);
+      note(ctx, `GeckoTerminal ${window}: ${errMsg(error)}`);
+      if (error instanceof RateLimited || error instanceof BudgetExceeded) break;
+    }
+  }
+  if (dextools) {
+    try {
+      for (const address of await dextools.rankings()) addresses.add(address);
+    } catch (error) {
+      note(ctx, `DEXTools: ${errMsg(error)}`);
+    }
+  }
+  if (f.DT_ENABLED > 0 && ctx.now - ctx.kv.num('dt:coins:at', 0) >= f.DT_COINS_EVERY_MIN * 60_000 && ctx.budget.remaining > 8) {
+    try {
+      for (const address of await smartMoneyTokens(ctx.budget, f.DT_COINS_LIMIT)) addresses.add(address);
+      ctx.kv.set('dt:coins:at', String(ctx.now));
+    } catch (error) {
+      note(ctx, `DexTrading coins: ${errMsg(error)}`);
+    }
+  }
+  if (addresses.size === 0 && f.MARKET_FALLBACK_MAX > 0 && ctx.budget.remaining > 8) {
+    try {
+      for (const address of await paprikaPumping(ctx.budget, f.MIN_LIQUIDITY_USD, f.MIN_VOLUME_H24_USD)) addresses.add(address);
+      if (addresses.size > 0) note(ctx, `candidates from DexPaprika (the other lists were empty): ${addresses.size}`);
+    } catch (error) {
+      note(ctx, `DexPaprika candidates: ${errMsg(error)}`);
     }
   }
   result.candidates = addresses.size;
@@ -71,7 +85,12 @@ export async function discoverTokens(ctx: Ctx): Promise<DiscoveryResult> {
 
   let markets: Map<string, TokenMarket>;
   try {
-    markets = await fetchMarkets(ctx.budget, [...addresses]);
+    const res = await fetchMarketsAny(ctx.budget, [...addresses], { fallbackMax: f.MARKET_FALLBACK_MAX, full: true });
+    markets = res.markets;
+    if (res.source === 'dexpaprika') {
+      note(ctx, `market data from DexPaprika (DexScreener unavailable): ${markets.size} of ${addresses.size} tokens`);
+      if ([...markets.values()].some((m) => m.labels.includes('nochange'))) note(ctx, 'DexPaprika sent no price-change fields: its tokens cannot pass the pump filter');
+    }
   } catch (error) {
     note(ctx, `DexScreener: ${errMsg(error)}`);
     return result;

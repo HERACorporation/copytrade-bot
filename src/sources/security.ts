@@ -1,6 +1,6 @@
 import { BURN_ADDRESSES } from '../chain/constants.ts';
 import type { Filters } from '../config.ts';
-import { Budget, fetchJson } from '../http.ts';
+import { Budget, RateLimited, fetchJson } from '../http.ts';
 import type { SecurityVerdict } from '../types.ts';
 import { isAddress, lc, num } from '../util.ts';
 
@@ -127,10 +127,12 @@ const maxFinite = (values: number[]): number => {
   return finite.length ? Math.max(...finite) : 0;
 };
 
-export function combine(parts: PartResult[], extraReasons: string[], missing: string[]): SecurityResult {
+export function combine(parts: PartResult[], extraReasons: string[], missing: string[], minSources = 2): SecurityResult {
   const reasons = [...new Set([...parts.flatMap((p) => p.reasons), ...extraReasons])];
   const warnings = [...new Set(parts.flatMap((p) => p.warnings))];
-  const status = reasons.length > 0 ? 'rejected' : missing.length > 0 ? 'unavailable' : 'ok';
+  const enough = missing.length === 0 || (minSources <= 1 && parts.length >= 1);
+  const status = reasons.length > 0 ? 'rejected' : enough ? 'ok' : 'unavailable';
+  if (status === 'ok' && missing.length > 0) warnings.push(`only one security source answered (${missing.join(', ')} missing)`);
   if (status === 'unavailable') reasons.push(`no answer from ${missing.join(' and ')}`);
   return {
     status,
@@ -159,24 +161,31 @@ export async function checkSecurity(
 ): Promise<SecurityResult> {
   const token = lc(address);
   const [goplus, honeypot, extra] = await Promise.allSettled([
-    fetchJson<any>(budget, `https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses=${token}`),
-    fetchJson<any>(budget, `https://api.honeypot.is/v2/IsHoneypot?address=${token}&chainID=56`),
+    fetchJson<any>(budget, `https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses=${token}`, { cooldown: true }),
+    fetchJson<any>(budget, `https://api.honeypot.is/v2/IsHoneypot?address=${token}&chainID=56`, { cooldown: true }),
     extraAudit ? extraAudit(token) : Promise.resolve([] as string[]),
   ]);
   const parts: PartResult[] = [];
   const missing: string[] = [];
 
   if (goplus.status === 'fulfilled') {
-    const part = evaluateGoPlus(goplus.value?.result?.[token], f, new Set([...exclude, token]));
-    if (part.available) parts.push(part);
-    else missing.push('GoPlus (no data yet)');
-  } else missing.push('GoPlus');
+    const code = goplus.value?.code;
+    if (typeof code === 'number' && code !== 1) {
+      // GoPlus reports its rate limit (code 4029) inside a normal HTTP 200 answer
+      if (code === 4029) budget.cool('api.gopluslabs.io', budget.clock() + 120_000);
+      missing.push(`GoPlus (code ${code}${typeof goplus.value?.message === 'string' ? `: ${goplus.value.message.slice(0, 40)}` : ''})`);
+    } else {
+      const part = evaluateGoPlus(goplus.value?.result?.[token], f, new Set([...exclude, token]));
+      if (part.available) parts.push(part);
+      else missing.push('GoPlus (no data yet)');
+    }
+  } else missing.push(goplus.reason instanceof RateLimited ? 'GoPlus (rate limited)' : 'GoPlus');
 
   if (honeypot.status === 'fulfilled') {
     const part = evaluateHoneypotIs(honeypot.value, f);
     if (part.available) parts.push(part);
     else missing.push('honeypot.is');
-  } else missing.push('honeypot.is');
+  } else missing.push(honeypot.reason instanceof RateLimited ? 'honeypot.is (rate limited)' : 'honeypot.is');
 
-  return combine(parts, extra.status === 'fulfilled' ? extra.value : [], missing);
+  return combine(parts, extra.status === 'fulfilled' ? extra.value : [], missing, f.SECURITY_MIN_SOURCES);
 }

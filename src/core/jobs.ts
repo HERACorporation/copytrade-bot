@@ -8,7 +8,8 @@ import { monitorWallets } from './monitor.ts';
 import { managePositions } from './positions.ts';
 import { maybeDailyReport, sendPeriodicReport, type CycleSummary } from './report.ts';
 import { evaluateSignals } from './signals.ts';
-import { analyzeWallets, dexFeed, makeMobula, mobulaFeed, queueWalletsFromDex, queueWalletsFromTokens } from './wallets.ts';
+import { syncDexWallets } from './dtWallets.ts';
+import { analyzeWallets, makeMobula, queueWalletsFromTokens } from './wallets.ts';
 
 /** Runs one phase. A failing phase is noted (and reported once an hour) but never stops the phases after it. */
 export async function phase<T>(ctx: Ctx, name: string, body: () => Promise<T>): Promise<T | undefined> {
@@ -49,14 +50,14 @@ export function runCycle(env: Env, now: number = Date.now()): Promise<Ctx | null
     async (ctx) => {
       const summary: CycleSummary = {};
       summary.discovery = await phase(ctx, 'discovery', () => discoverTokens(ctx));
+      // DexTrading (free, no key) is the main source of wallets; Mobula is an optional extra when its key is set
+      summary.dex = await phase(ctx, 'dextrading', () => syncDexWallets(ctx));
       const mobula = makeMobula(ctx);
       if (mobula) {
         summary.queued = await phase(ctx, 'wallet-queue', () => queueWalletsFromTokens(ctx, mobula));
-        summary.analysis = await phase(ctx, 'wallet-analysis', () => analyzeWallets(ctx, mobulaFeed(ctx, mobula)));
-      } else {
-        note(ctx, 'MOBULA_API_KEY is not set: wallet discovery uses DexTrading');
-        summary.queued = await phase(ctx, 'wallet-queue', () => queueWalletsFromDex(ctx));
-        summary.analysis = await phase(ctx, 'wallet-analysis', () => analyzeWallets(ctx, dexFeed(ctx)));
+        summary.analysis = await phase(ctx, 'wallet-analysis', () => analyzeWallets(ctx, mobula));
+      } else if (ctx.cfg.filters.DT_ENABLED <= 0) {
+        note(ctx, 'wallet discovery is off: DT_ENABLED is 0 and MOBULA_API_KEY is not set');
       }
       await phase(ctx, 'housekeeping', () => housekeeping(ctx));
       await phase(ctx, 'report', async () => {

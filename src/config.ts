@@ -56,6 +56,20 @@ export const FILTER_DEFAULTS = {
   MIN_SCORE: 60,
   MAX_WATCHED_WALLETS: 40,
   REEVAL_HOURS: 72,
+  // stage 2 through DexTrading (free, no key): ranked BNB Chain traders and their report cards.
+  // The card has no wallet age, streak or ROI, so it is judged on its own fields (win rate, profit, hold time, cautions...).
+  DT_ENABLED: 1, // 0 = do not use DexTrading
+  DT_PERIOD_DAYS: 30, // ranking window: 7 or 30
+  DT_RANK_EVERY_MIN: 60, // how often the ranking is read
+  DT_TRADERS_LIMIT: 15, // traders read per ranking (max 20)
+  DT_MIN_CLOSED: 10, // wins + losses
+  DT_MIN_ALLIN_RATIO: 0.5, // profit with unsold coins must be this share of the profit taken (0 = off)
+  DT_MAX_CAUTIONS: 1, // warnings on the card (profit from one coin, coins that went to zero...)
+  DT_MAX_BEST_COIN_SHARE_PCT: 70, // share of the profit that may come from one coin (0 = off)
+  DT_MIN_SCORE: 55,
+  DT_RECHECK_PER_CYCLE: 2, // report-card re-checks of watched wallets per cycle
+  DT_COINS_EVERY_MIN: 30, // how often the smart-money coin list feeds stage 1
+  DT_COINS_LIMIT: 15,
   // exits
   TAKE_PROFIT_PCT: 100,
   STOP_LOSS_PCT: 30,
@@ -70,6 +84,8 @@ export const FILTER_DEFAULTS = {
   MOBULA_DAILY_CREDITS: 320, // free plan = 10,000 per month
   MAX_TOKENS_PER_CYCLE: 5,
   MAX_WALLETS_PER_CYCLE: 5,
+  MARKET_FALLBACK_MAX: 4, // tokens DexPaprika may be asked about per run when DexScreener fails (0 = off)
+  SECURITY_MIN_SOURCES: 2, // 1 = accept a token when only one of GoPlus / honeypot.is answers (less safe)
 };
 
 export type FilterKey = keyof typeof FILTER_DEFAULTS;

@@ -39,7 +39,7 @@ test('fetchJson: retries once on 429 and 5xx, never on other 4xx, and counts eve
   net.on('limited.test', status(429));
   const b3 = new Budget(10);
   await assert.rejects(() => fetchJson(b3, 'https://limited.test/x'), HttpError);
-  assert.equal(b3.used, 2);
+  assert.equal(b3.used, 1, 'a 429 without Retry-After is not retried: it would only burn requests');
 });
 
 test('fetchJson: errors name the host only (URLs can contain API keys), and the budget is a hard stop', async () => {
@@ -255,7 +255,7 @@ test('daily report: sent once per local day at the configured hour, with the 24-
   // 09:30 Tehran = 06:00 UTC
   const nineLocal = Date.UTC(2026, 11, 10, 6, 0, 0);
   const sent: string[] = [];
-  const ctx = { db: w.db as never, kv, cfg, now: nineLocal, out: { push: (t: string) => sent.push(t) } } as unknown as Parameters<typeof maybeDailyReport>[0];
+  const ctx = { db: w.db as never, kv, cfg, env: w.env, now: nineLocal, out: { push: (t: string) => sent.push(t) } } as unknown as Parameters<typeof maybeDailyReport>[0];
   w.db.exec(`INSERT INTO positions (token, symbol, leader, mode, status, entry_price_usd, peak_price_usd, last_price_usd, size_bnb, opened_at, closed_at, pnl_pct, pnl_bnb, close_reason)
     VALUES ('0xa', 'WIN', '0xw', 'paper', 'closed', 1, 1, 1, 0.01, ${nineLocal - 5 * HOUR}, ${nineLocal - HOUR}, 80, 0.008, 'take_profit'),
            ('0xb', 'LOSE', '0xw', 'paper', 'closed', 1, 1, 1, 0.01, ${nineLocal - 5 * HOUR}, ${nineLocal - 2 * HOUR}, -30, -0.003, 'stop_loss')`);

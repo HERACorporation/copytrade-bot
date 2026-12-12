@@ -6,7 +6,7 @@ import { handleRequest, safeEqual } from '../src/index.ts';
 import { packMessages, stripTags, MAX_MESSAGE } from '../src/telegram/api.ts';
 import { COMMAND_MENU, handleUpdate, parseCommand } from '../src/telegram/commands.ts';
 import { CAKE } from '../src/chain/constants.ts';
-import { PAIR, TOKEN, WALLET, addr } from './helpers/fixtures.ts';
+import { PAIR, TOKEN, WALLET, addr, dexTrader } from './helpers/fixtures.ts';
 import { BNB, receipt, rpcTx, transferLog, txHash } from './helpers/chain.ts';
 import { SECRET, World, watchWallet } from './helpers/world.ts';
 
@@ -65,7 +65,7 @@ test('/status shows the mode, the limits, the services and what is missing', asy
   const bare = await say('/status');
   assert.match(bare, /واقعی \(live\)/);
   assert.match(bare, /BSC_RPC_URL/);
-  assert.match(bare, /MOBULA_API_KEY/);
+  assert.doesNotMatch(bare, /MOBULA_API_KEY/, 'Mobula is optional now, so it is not listed as missing');
   assert.match(bare, /PRIVATE_KEY/);
 });
 
@@ -183,10 +183,15 @@ test('/selftest checks every service and reports each one', async () => {
   w.restore();
   w = new World(NOW, { PRIVATE_KEY: '0x' + '1'.repeat(64) }).install();
   w.pairs.set(CAKE, { token: CAKE, priceUsd: 2.5, priceNative: 0.004, liquidity: 9_000_000 });
+  w.dexTraders = [dexTrader(WALLET)];
+  w.dexCoins = [{ coin: 'MEME', address: TOKEN, signal: 'strong' }];
   const text = await say('/selftest');
-  for (const name of ['GeckoTerminal', 'DexScreener', 'GoPlus', 'Mobula', 'RPC بلاک‌چین', 'getLogs', 'PRIVATE_KEY']) assert.match(text, new RegExp(name));
+  for (const name of ['DexTrading — تریدرهای برتر', 'DexTrading — کوین‌های سمارت‌مانی', 'GeckoTerminal', 'DexScreener', 'DexPaprika', 'GoPlus', 'Mobula', 'RPC بلاک‌چین', 'getLogs', 'PRIVATE_KEY']) assert.match(text, new RegExp(name));
   assert.doesNotMatch(text, /❌/);
   assert.match(text, /CAKE \$2\.5000/);
+  assert.match(text, /1 تریدر، 1 کارنامه‌ی خوانا/);
+  assert.match(text, /1 کوین، 1 آدرس قرارداد/);
+  assert.match(text, /هم‌خوان/, 'DexPaprika agrees with DexScreener on the test token');
   assert.match(text, /موجودی/);
   assert.equal(created, '0x' + '1'.repeat(64));
   assert.doesNotMatch(text, /1111111111/, 'the private key is never echoed');

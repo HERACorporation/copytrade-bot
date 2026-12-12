@@ -1,13 +1,12 @@
 import { all, stmt } from '../db.ts';
 import { BudgetExceeded } from '../http.ts';
-import { cardObjections, copyTraders, metricsFromCard, traderReport, type DexTrader } from '../sources/dextrading.ts';
 import { CreditsExhausted, Mobula, type Trader } from '../sources/mobula.ts';
 import type { D1Stmt, WalletMetrics } from '../types.ts';
 import { DAY_MS, errMsg } from '../util.ts';
 import { note, type Ctx } from './ctx.ts';
 import { msgWalletAdded, msgWalletDropped } from './messages.ts';
 import { computeWalletMetrics } from './walletMetrics.ts';
-import { applyDexPartial, judgeWallet, selectCandidates, type Candidate } from './walletScore.ts';
+import { judgeWallet, selectCandidates, type Candidate } from './walletScore.ts';
 
 export function makeMobula(ctx: Ctx): Mobula | null {
   const key = ctx.env.MOBULA_API_KEY;
@@ -15,17 +14,16 @@ export function makeMobula(ctx: Ctx): Mobula | null {
   return new Mobula({ key, budget: ctx.budget, kv: ctx.kv, dailyCap: ctx.cfg.filters.MOBULA_DAILY_CREDITS, now: ctx.now });
 }
 
-function queueWalletStmt(ctx: Ctx, c: Candidate, source: string): D1Stmt {
+function queueWalletStmt(ctx: Ctx, c: Candidate): D1Stmt {
   return stmt(
     ctx.db,
     `INSERT INTO wallets (address, status, source, priority, funded_at, added_at, next_check_at)
-     VALUES (?, 'queued', ?, ?, ?, ?, 0)
+     VALUES (?, 'queued', 'discovery', ?, ?, ?, 0)
      ON CONFLICT(address) DO UPDATE SET
        status = 'queued', priority = excluded.priority, attempts = 0, next_check_at = 0,
        funded_at = COALESCE(excluded.funded_at, wallets.funded_at)
      WHERE wallets.status = 'rejected'`,
     c.trader.wallet,
-    source,
     c.priority,
     c.trader.fundedAt,
     ctx.now,
@@ -84,94 +82,13 @@ export async function queueWalletsFromTokens(ctx: Ctx, mobula: Mobula): Promise<
     const exclude = new Set([token.address, token.pair_address ?? '']);
     for (const c of selectCandidates(traders, f, exclude, known)) {
       known.add(c.trader.wallet);
-      statements.push(queueWalletStmt(ctx, c, 'discovery'), hitStmt(ctx, token.address, c.trader));
+      statements.push(queueWalletStmt(ctx, c), hitStmt(ctx, token.address, c.trader));
       queued += 1;
     }
     statements.push(stmt(ctx.db, 'UPDATE tokens SET wallets_scanned_at = ? WHERE address = ?', ctx.now, token.address));
   }
   if (statements.length > 0) await ctx.db.batch(statements);
   return { scanned, queued };
-}
-
-function traderFromCard(card: DexTrader): Trader {
-  return {
-    wallet: card.wallet,
-    realizedPnlUsd: card.allInUsd || card.profitTakenUsd,
-    unrealizedPnlUsd: 0,
-    buys: 1,
-    sells: 1,
-    volumeBuyUsd: 0,
-    volumeSellUsd: 0,
-    avgBuyPriceUsd: 0,
-    firstTradeAt: null,
-    lastTradeAt: card.lastTradeAt,
-    fundedAt: null,
-    labels: [],
-    percentOfSupply: 0,
-    tokenAmountUsd: 0,
-  };
-}
-
-/** Stage 2a without Mobula: queue DexTrading's ranked copy-traders for a report-card check. */
-export async function queueWalletsFromDex(ctx: Ctx): Promise<{ scanned: number; queued: number }> {
-  const f = ctx.cfg.filters;
-  const ranked: DexTrader[] = [];
-  const settled = await Promise.allSettled([copyTraders(ctx.budget, '7d', ctx.now), copyTraders(ctx.budget, '30d', ctx.now)]);
-  settled.forEach((item, i) => {
-    if (item.status === 'fulfilled') ranked.push(...item.value);
-    else note(ctx, `DexTrading ${i === 0 ? '7d' : '30d'}: ${errMsg(item.reason)}`);
-  });
-  if (ranked.length === 0) return { scanned: 0, queued: 0 };
-
-  const knownRows = await all<{ address: string }>(
-    ctx.db,
-    `SELECT address FROM wallets
-     WHERE status IN ('queued', 'watching', 'paused', 'removed') OR (status = 'rejected' AND analyzed_at > ?)`,
-    ctx.now - 7 * DAY_MS,
-  );
-  const known = new Set(knownRows.map((r) => r.address));
-  const candidates = selectCandidates(ranked.map(traderFromCard), f, new Set(), known);
-  const statements = candidates.map((c) => queueWalletStmt(ctx, c, 'dextrading'));
-  if (statements.length > 0) await ctx.db.batch(statements);
-  return { scanned: ranked.length, queued: statements.length };
-}
-
-interface LoadedWallet {
-  metrics: WalletMetrics;
-  extraReasons: string[];
-  partial: boolean;
-}
-
-export interface WalletFeed {
-  name: string;
-  cost: number;
-  ready(): boolean;
-  load(address: string, fundedAt: number | null): Promise<LoadedWallet>;
-}
-
-export function mobulaFeed(ctx: Ctx, mobula: Mobula): WalletFeed {
-  const pages = Math.max(1, ctx.cfg.filters.WALLET_MAX_PAGES);
-  return {
-    name: 'Mobula',
-    cost: pages,
-    ready: () => mobula.creditsLeft() >= pages,
-    load: async (address, fundedAt) => {
-      const fetched = await mobula.walletTrades(address, ctx.cfg.filters.WALLET_HISTORY_DAYS, pages);
-      return { metrics: computeWalletMetrics(fetched.trades, ctx.now, fundedAt), extraReasons: [], partial: false };
-    },
-  };
-}
-
-export function dexFeed(ctx: Ctx): WalletFeed {
-  return {
-    name: 'DexTrading',
-    cost: 1,
-    ready: () => true,
-    load: async (address) => {
-      const card = await traderReport(ctx.budget, address, ctx.now);
-      return { metrics: metricsFromCard(card), extraReasons: cardObjections(card), partial: true };
-    },
-  };
 }
 
 interface WalletRow {
@@ -210,17 +127,17 @@ function saveStmt(ctx: Ctx, address: string, status: string, score: number, m: W
 }
 
 /**
- * Stage 2b. Loads queued wallets (and re-checks watched ones now and then) from Mobula history
- * or a DexTrading report card, then moves them onto or off the watchlist.
+ * Stage 2b. Loads the trade history of queued wallets (and re-checks watched ones now and then),
+ * computes win rate / PnL / ROI / streaks, and moves wallets onto or off the watchlist.
  */
-export async function analyzeWallets(ctx: Ctx, feed: WalletFeed): Promise<AnalysisResult> {
+export async function analyzeWallets(ctx: Ctx, mobula: Mobula): Promise<AnalysisResult> {
   const f = ctx.cfg.filters;
   const result: AnalysisResult = { analyzed: 0, added: 0, dropped: 0, rejected: 0, deferred: 0 };
   const rows = await all<WalletRow>(
     ctx.db,
     `SELECT address, status, source, score, funded_at, attempts FROM wallets
      WHERE (status = 'queued' AND next_check_at <= ?)
-        OR (status = 'watching' AND source IN ('discovery', 'dextrading') AND (analyzed_at IS NULL OR analyzed_at < ?))
+        OR (status = 'watching' AND source = 'discovery' AND (analyzed_at IS NULL OR analyzed_at < ?))
      ORDER BY (status = 'queued') DESC, priority DESC LIMIT ?`,
     ctx.now,
     ctx.now - f.REEVAL_HOURS * 3_600_000,
@@ -230,22 +147,23 @@ export async function analyzeWallets(ctx: Ctx, feed: WalletFeed): Promise<Analys
 
   const watched: Watched[] = await all<Watched>(ctx.db, `SELECT address, score, source FROM wallets WHERE status = 'watching'`);
   const statements: D1Stmt[] = [];
+  const pages = Math.max(1, f.WALLET_MAX_PAGES);
 
   for (const row of rows) {
-    if (ctx.budget.remaining < feed.cost || !feed.ready()) {
+    if (ctx.budget.remaining < pages || mobula.creditsLeft() < pages) {
       result.deferred += 1;
       continue;
     }
-    let loaded: LoadedWallet;
+    let fetched;
     try {
-      loaded = await feed.load(row.address, row.funded_at);
+      fetched = await mobula.walletTrades(row.address, f.WALLET_HISTORY_DAYS, pages);
     } catch (error) {
       if (error instanceof CreditsExhausted || error instanceof BudgetExceeded) {
         result.deferred += 1;
         break;
       }
       const attempts = row.attempts + 1;
-      note(ctx, `${feed.name} trades of ${row.address.slice(0, 8)}: ${errMsg(error)}`);
+      note(ctx, `Mobula trades of ${row.address.slice(0, 8)}: ${errMsg(error)}`);
       if (row.status === 'watching') continue; // keep it, try again at the next re-check
       if (attempts >= 3) {
         statements.push(
@@ -262,10 +180,8 @@ export async function analyzeWallets(ctx: Ctx, feed: WalletFeed): Promise<Analys
     }
 
     result.analyzed += 1;
-    const metrics = loaded.metrics;
-    const verdict = loaded.partial ? applyDexPartial(judgeWallet(metrics, f, ctx.now), metrics.closedTokens, f) : judgeWallet(metrics, f, ctx.now);
-    verdict.reasons.push(...loaded.extraReasons);
-    verdict.ok = verdict.reasons.length === 0;
+    const metrics = computeWalletMetrics(fetched.trades, ctx.now, row.funded_at);
+    const verdict = judgeWallet(metrics, f, ctx.now);
 
     if (verdict.ok) {
       if (row.status === 'watching') {
@@ -277,19 +193,19 @@ export async function analyzeWallets(ctx: Ctx, feed: WalletFeed): Promise<Analys
       const full = f.MAX_WATCHED_WALLETS > 0 && watched.length >= f.MAX_WATCHED_WALLETS;
       if (!full) {
         statements.push(saveStmt(ctx, row.address, 'watching', verdict.score, metrics, []));
-        watched.push({ address: row.address, score: verdict.score, source: row.source });
+        watched.push({ address: row.address, score: verdict.score, source: 'discovery' });
         ctx.out.push(msgWalletAdded(row.address, verdict.score, metrics));
         result.added += 1;
         continue;
       }
-      const weakest = watched.filter((w) => w.source === 'discovery' || w.source === 'dextrading').sort((a, b) => a.score - b.score)[0];
+      const weakest = watched.filter((w) => w.source === 'discovery').sort((a, b) => a.score - b.score)[0];
       if (weakest && verdict.score >= weakest.score + 5) {
         statements.push(
           stmt(ctx.db, `UPDATE wallets SET status = 'rejected', reasons = ?, analyzed_at = ? WHERE address = ?`,
             JSON.stringify([`replaced by a better wallet (${verdict.score} vs ${weakest.score})`]), ctx.now, weakest.address),
           saveStmt(ctx, row.address, 'watching', verdict.score, metrics, []),
         );
-        watched.splice(watched.indexOf(weakest), 1, { address: row.address, score: verdict.score, source: row.source });
+        watched.splice(watched.indexOf(weakest), 1, { address: row.address, score: verdict.score, source: 'discovery' });
         ctx.out.push(msgWalletDropped(weakest.address, weakest.score, [`replaced by a better wallet (${verdict.score})`]));
         ctx.out.push(msgWalletAdded(row.address, verdict.score, metrics));
         result.added += 1;

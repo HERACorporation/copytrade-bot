@@ -313,10 +313,29 @@ test('a price-feed outage does not close anything', async () => {
   leaderBuys(1, 1004);
   await run(1);
   w.dexDown = true;
+  w.paprikaStatus = 503;
   const ctx = await run(40);
   assert.ok(ctx);
   assert.match(ctx.notes.join(' '), /prices unavailable/);
   assert.equal(positions()[0].status, 'open');
+});
+
+test('DexScreener down: prices come from DexPaprika, and a token the fallback does not know is never treated as rugged', async () => {
+  await start();
+  w.head = 1006;
+  leaderBuys(1, 1004);
+  await run(1);
+  w.dexDown = true;
+  const ctx = await run(40);
+  assert.ok(ctx);
+  assert.match(ctx.notes.join(' '), /prices from DexPaprika/);
+  assert.equal(positions()[0].status, 'open');
+  // the fallback does not know the token any more: "missing for a long time" needs DexScreener's own answer, so nothing closes
+  w.pairs.delete(TOKEN);
+  await run(60);
+  await run(120);
+  assert.equal(positions()[0].status, 'open');
+  assert.equal(positions()[0].missing_since, null);
 });
 
 test('RPC trouble: the cursor does not move, the next run reads the same blocks again', async () => {

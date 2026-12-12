@@ -12,7 +12,9 @@ import { all, exec, one } from '../db.ts';
 import { dur, esc, links, localTime, pct, price, short, usd } from '../format.ts';
 import { checkSecurity } from '../sources/security.ts';
 import { fetchMarkets } from '../sources/dexscreener.ts';
-import { smartMoneyTokens } from '../sources/dextrading.ts';
+import { paprikaMarket } from '../sources/dexpaprika.ts';
+import { copyTraders, smartMoneyCoins } from '../sources/dextrading.ts';
+import { hasMetrics, judgeCard } from '../core/dexScore.ts';
 import { trendingTokens } from '../sources/geckoterminal.ts';
 import { makeDextools } from '../sources/dextools.ts';
 import type { Env } from '../types.ts';
@@ -59,7 +61,7 @@ const HELP = [
   '/filters — همه‌ی آستانه‌ها',
   '<code>/set NAME VALUE</code> تغییر یک آستانه · <code>/reset [NAME]</code> بازگشت به پیش‌فرض',
   '',
-  '/selftest — بررسی اتصال به DexScreener، GeckoTerminal، DexTrading، GoPlus، honeypot.is، Mobula و RPC',
+  '/selftest — بررسی اتصال به DexTrading، DexScreener، DexPaprika، GeckoTerminal، GoPlus، honeypot.is و RPC (Mobula اختیاری)',
 ].join('\n');
 
 const ago = (ctx: Ctx, key: string): string => {
@@ -93,7 +95,9 @@ async function status(ctx: Ctx): Promise<string> {
   lines.push(`👛 کیف پول‌ها: ${w.watching ?? 0} در واچ‌لیست · ${w.queued ?? 0} در صف · ${w.paused ?? 0} بی‌صدا · ${w.rejected ?? 0} ردشده`);
   lines.push(`🔎 توکن‌ها: ${t.passed ?? 0} عبورکرده · ${t.rejected ?? 0} ردشده`);
   lines.push(`📈 موقعیت‌های فعال: ${p.paper ?? 0} شبیه‌سازی · ${p.live ?? 0} واقعی · ${p.watch ?? 0} فقط رصد · سیگنال در انتظار: ${pending}`);
-  lines.push(`🔑 اعتبار Mobula امروز: ${ctx.kv.num(`mobula:credits:${utcDay(ctx.now)}`)} از ${ctx.cfg.filters.MOBULA_DAILY_CREDITS}`);
+  if (ctx.env.MOBULA_API_KEY) lines.push(`🔑 اعتبار Mobula امروز: ${ctx.kv.num(`mobula:credits:${utcDay(ctx.now)}`)} از ${ctx.cfg.filters.MOBULA_DAILY_CREDITS}`);
+  const resting = [...ctx.budget.cooldowns].filter(([, until]) => until > ctx.now);
+  if (resting.length > 0) lines.push(`⏸ سرویس‌های در استراحت (۴۲۹): ${resting.map(([host, until]) => `${host} (${Math.ceil((until - ctx.now) / 60_000)} دقیقه)`).join('، ')}`);
 
   const cursor = ctx.kv.num('monitor:block', 0);
   if (ctx.rpc && cursor > 0) {
@@ -106,7 +110,6 @@ async function status(ctx: Ctx): Promise<string> {
   }
   const missing: string[] = [];
   if (!ctx.env.BSC_RPC_URL) missing.push('BSC_RPC_URL (بدون آن مانیتور کیف پول‌ها کار نمی‌کند)');
-  if (!ctx.env.MOBULA_API_KEY) missing.push('MOBULA_API_KEY (کشف کیف پول با DexTrading انجام می‌شود)');
   if (money.mode === 'live' && !ctx.env.PRIVATE_KEY) missing.push('PRIVATE_KEY (برای حالت live)');
   if (missing.length > 0) lines.push('', '❗ تنظیم نشده:', ...missing.map((m) => `• ${m}`));
   return lines.join('\n');
@@ -119,7 +122,7 @@ const walletLink = (a: string): string => `<a href="${links.wallet(a)}">${short(
 async function wallets(ctx: Ctx, args: string[]): Promise<string> {
   const n = Math.min(30, Math.max(1, Number(args[0]) || 15));
   const rows = await all<WalletRowFull>(ctx.db, `SELECT * FROM wallets WHERE status IN ('watching', 'paused') ORDER BY score DESC LIMIT ?`, n);
-  if (rows.length === 0) return 'هنوز کیف پولی در واچ‌لیست نیست. کشف کیف پول‌ها در چرخه‌ی ۱۰ دقیقه‌ای انجام می‌شود (با Mobula، یا بدون آن با DexTrading). با <code>/add 0x…</code> هم می‌توانید دستی اضافه کنید.';
+  if (rows.length === 0) return 'هنوز کیف پولی در واچ‌لیست نیست. کشف کیف پول‌ها در چرخه‌ی ۱۰ دقیقه‌ای انجام می‌شود (از DexTrading، و در صورت داشتن کلید از Mobula). با <code>/add 0x…</code> هم می‌توانید دستی اضافه کنید.';
   const lines = [`👛 <b>واچ‌لیست</b> (${rows.length} کیف پول برتر)`];
   rows.forEach((w, i) => {
     const stats = w.source === 'manual' && w.win_rate === null ? 'اضافه‌شده‌ی دستی' : `Win ${((w.win_rate ?? 0) * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ${w.closed_tokens ?? 0} توکن`;
@@ -136,8 +139,8 @@ async function walletDetail(ctx: Ctx, args: string[]): Promise<string> {
   const hits = (await one<{ n: number }>(ctx.db, 'SELECT COUNT(*) AS n FROM wallet_hits WHERE wallet = ?', address))?.n ?? 0;
   const recent = await all<SignalRow>(ctx.db, 'SELECT * FROM signals WHERE wallet = ? ORDER BY id DESC LIMIT 5', address);
   const lines = [`👛 ${walletLink(address)} — وضعیت: <b>${w.status}</b> (${w.source})`];
-  lines.push(`امتیاز ${w.score} · Win ${((w.win_rate ?? 0) * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ROI ${pct((w.roi ?? 0) * 100)}`);
-  lines.push(`${w.closed_tokens ?? 0} توکن بسته‌شده · ${w.big_wins ?? 0} برد بالای +۵۰٪ · بهترین رشته‌ی برد ${w.win_streak ?? 0} · ${w.active_days ?? 0} روز فعال · سن ${(w.wallet_age_days ?? 0).toFixed(0)} روز`);
+  lines.push(`امتیاز ${w.score} · Win ${((w.win_rate ?? 0) * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ROI ${w.roi === null ? '—' : pct(w.roi * 100)}`);
+  lines.push(`${w.closed_tokens ?? 0} توکن بسته‌شده · ${w.big_wins ?? '—'} برد بالای +۵۰٪ · بهترین رشته‌ی برد ${w.win_streak ?? '—'} · ${w.active_days ?? '—'} روز فعال · سن ${w.wallet_age_days === null ? '—' : w.wallet_age_days.toFixed(0) + ' روز'}`);
   lines.push(`پمپ‌های کشف‌شده‌ای که در آن‌ها سود کرده: ${hits}`);
   try {
     const reasons = JSON.parse(w.reasons) as string[];
@@ -250,8 +253,9 @@ const GROUPS: { title: string; keys: FilterKey[] }[] = [
   { title: 'امنیت توکن', keys: ['MAX_BUY_TAX_PCT', 'MAX_SELL_TAX_PCT', 'MAX_CREATOR_PCT', 'MAX_OWNER_PCT', 'MAX_TOP10_PCT', 'MIN_LP_LOCKED_PCT', 'MIN_HOLDERS', 'TOKEN_RECHECK_MIN'] },
   { title: 'سیگنال خرید', keys: ['SIGNAL_MIN_TOKEN_AGE_MIN', 'SIGNAL_MIN_LIQUIDITY_USD', 'SIGNAL_REQUIRE_PUMP', 'MAX_CHASE_PCT', 'MIN_LEADER_BUY_USD', 'MAX_SIGNAL_DELAY_MIN', 'NOTIFY_REJECTED'] },
   { title: 'مرحله ۲ — انتخاب کیف پول', keys: ['CANDIDATE_MIN_PNL_USD', 'CANDIDATE_MAX_SUPPLY_PCT', 'CANDIDATE_MAX_PER_TOKEN', 'WALLET_HISTORY_DAYS', 'WALLET_MAX_PAGES', 'MIN_WALLET_AGE_DAYS', 'MIN_CLOSED_TOKENS', 'MAX_CLOSED_TOKENS', 'MIN_WIN_RATE_PCT', 'MIN_REALIZED_PNL_USD', 'MIN_ROI_PCT', 'MIN_ACTIVE_DAYS', 'MIN_PROFITABLE_DAY_PCT', 'MIN_WIN_STREAK', 'MAX_TRADES_PER_ACTIVE_DAY', 'MIN_MEDIAN_HOLD_MIN', 'MAX_MEV_SHARE_PCT', 'MAX_INACTIVE_DAYS', 'MIN_SCORE', 'MAX_WATCHED_WALLETS', 'REEVAL_HOURS'] },
+  { title: 'کیف پول از DexTrading', keys: ['DT_ENABLED', 'DT_PERIOD_DAYS', 'DT_RANK_EVERY_MIN', 'DT_TRADERS_LIMIT', 'DT_MIN_CLOSED', 'DT_MIN_ALLIN_RATIO', 'DT_MAX_CAUTIONS', 'DT_MAX_BEST_COIN_SHARE_PCT', 'DT_MIN_SCORE', 'DT_RECHECK_PER_CYCLE', 'DT_COINS_EVERY_MIN', 'DT_COINS_LIMIT'] },
   { title: 'خروج از موقعیت', keys: ['TAKE_PROFIT_PCT', 'STOP_LOSS_PCT', 'TRAIL_ACTIVATE_PCT', 'TRAIL_PCT', 'MAX_HOLD_HOURS', 'LIQUIDITY_DROP_EXIT_PCT', 'COPY_SELL_PCT'] },
-  { title: 'سرعت و بودجه', keys: ['REPORT_EVERY_MIN', 'DAILY_REPORT_HOUR', 'MOBULA_DAILY_CREDITS', 'MAX_TOKENS_PER_CYCLE', 'MAX_WALLETS_PER_CYCLE'] },
+  { title: 'سرعت و بودجه', keys: ['REPORT_EVERY_MIN', 'DAILY_REPORT_HOUR', 'MOBULA_DAILY_CREDITS', 'MAX_TOKENS_PER_CYCLE', 'MAX_WALLETS_PER_CYCLE', 'MARKET_FALLBACK_MAX', 'SECURITY_MIN_SOURCES'] },
 ];
 
 async function filters(ctx: Ctx): Promise<string[]> {
@@ -308,20 +312,43 @@ async function selftest(ctx: Ctx): Promise<string> {
     }
   };
   const f = ctx.cfg.filters;
+  // a self test really probes every service: the rest periods after earlier 429 answers are cleared first
+  for (const host of ctx.budget.cooldowns.keys()) ctx.kv.del(`cool:${host}`);
+  ctx.budget.cooldowns.clear();
+  ctx.budget.pauseLengths.clear();
 
+  await check('DexTrading — تریدرهای برتر BSC', async () => {
+    const traders = await copyTraders(ctx.budget, f.DT_PERIOD_DAYS <= 7 ? '7d' : '30d', 5, ctx.now);
+    const first = traders[0];
+    if (!first) throw new Error('لیست خالی یا ناخوانا (فرمت پاسخ عوض شده؟)');
+    const verdict = judgeCard(first, f, ctx.now);
+    const readable = traders.filter(hasMetrics).length;
+    return `${traders.length} تریدر، ${readable} کارنامه‌ی خوانا · نمونه ${short(first.wallet)}: Win ${first.winRatePct === null ? '?' : first.winRatePct.toFixed(0) + '%'}، سود ${first.profitTakenUsd === null ? '?' : usd(first.profitTakenUsd)}، نظر «${first.verdict || '—'}»، قاضی: ${verdict.ok ? 'قبول' : 'رد (' + (verdict.reasons[0] ?? '?') + ')'}`;
+  });
+  await check('DexTrading — کوین‌های سمارت‌مانی', async () => {
+    const r = await smartMoneyCoins(ctx.budget, 5);
+    if (r.coins === 0) return 'وصل است، لیست خالی';
+    return `${r.coins} کوین، ${r.found.length} آدرس قرارداد${r.found.length === 0 ? ' (سرور آدرس نمی‌دهد، پس برای مرحله ۱ استفاده نمی‌شود)' : ''}`;
+  });
   await check('GeckoTerminal (trending)', async () => {
     const found = await trendingTokens(ctx.budget, '1h');
     if (found.length === 0) throw new Error('پاسخ خالی');
     return `${found.length} توکن`;
   });
-  await check('DexTrading (پشتیبان)', async () => {
-    const found = await smartMoneyTokens(ctx.budget);
-    return found.length === 0 ? 'وصل است، لیست خالی' : `${found.length} توکن`;
-  });
+  let screenerPrice = 0;
   await check('DexScreener (بازار)', async () => {
     const m = (await fetchMarkets(ctx.budget, [CAKE])).get(CAKE);
     if (!m) throw new Error('توکن آزمایشی پیدا نشد');
+    screenerPrice = m.priceUsd;
     return `قیمت CAKE $${price(m.priceUsd)}، نقدینگی ${usd(m.liquidityUsd)}`;
+  });
+  await check('DexPaprika (پشتیبان قیمت)', async () => {
+    const m = await paprikaMarket(ctx.budget, CAKE, true);
+    if (!m) throw new Error('توکن آزمایشی پیدا نشد');
+    const gap = screenerPrice > 0 ? Math.abs(m.priceUsd / screenerPrice - 1) * 100 : null;
+    const compare = gap === null ? '' : gap <= 10 ? ' · با DexScreener هم‌خوان' : ` · ⚠️ ${gap.toFixed(0)}٪ اختلاف قیمت با DexScreener`;
+    const change = m.labels.includes('nochange') ? '⚠️ تغییر قیمت در پاسخ نیست (برای فیلتر پامپ مرحله ۱ بی‌فایده است)' : `24h ${m.change.h24.toFixed(1)}٪`;
+    return `قیمت CAKE $${price(m.priceUsd)}، نقدینگی ${usd(m.liquidityUsd)}، ${change}، استخر ${m.pairAddress ? short(m.pairAddress) : 'نامعلوم'}${compare}`;
   });
   await check('GoPlus + honeypot.is (امنیت)', async () => {
     const r = await checkSecurity(ctx.budget, CAKE, f, new Set());
@@ -340,7 +367,7 @@ async function selftest(ctx: Ctx): Promise<string> {
       if (traders.length === 0) throw new Error('لیست معامله‌گران خالی بود');
       return `${traders.length} معامله‌گر خوانده شد`;
     });
-  } else lines.push('❌ Mobula: MOBULA_API_KEY تنظیم نشده');
+  } else lines.push('➖ Mobula: کلید ندارید (اختیاری است؛ کیف پول‌ها از DexTrading می‌آیند)');
 
   if (ctx.rpc) {
     const rpc = ctx.rpc;
@@ -360,6 +387,9 @@ async function selftest(ctx: Ctx): Promise<string> {
       return `${short(signer.address)}${bal === null ? '' : ` · موجودی ${bal.toFixed(4)} BNB`}`;
     });
   } else lines.push(`➖ PRIVATE_KEY: تنظیم نشده ${ctx.cfg.money.mode === 'live' ? '(برای حالت live لازم است!)' : '(در حالت شبیه‌سازی لازم نیست)'}`);
+  if (lines.some((l) => /429|rate limited/i.test(l))) {
+    lines.push('', 'ℹ️ ۴۲۹ یعنی سرویس به‌خاطر تعداد درخواست محدود کرده. روی Cloudflare Workers آی‌پی خروجی بین چند Worker مشترک است (حدس، تأییدنشده). ربات هر سرویس ۴۲۹‌دار را چند دقیقه استراحت می‌دهد و برای قیمت از DexPaprika کمک می‌گیرد.');
+  }
   lines.push('', `⏱ ${localTime(ctx.now, ctx.cfg.tzOffsetMin)} · ${ctx.budget.used} درخواست`);
   return lines.join('\n');
 }

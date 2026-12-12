@@ -24,11 +24,12 @@ export type TrendingWindow = '5m' | '1h' | '6h' | '24h';
 export async function trendingTokens(budget: Budget, duration: TrendingWindow): Promise<string[]> {
   const json = await fetchJson<unknown>(budget, `${BASE}/networks/bsc/trending_pools?duration=${duration}&page=1`, {
     headers: HEADERS,
+    cooldown: true,
   });
   return tokensFromPools(json);
 }
 
 export async function newTokens(budget: Budget): Promise<string[]> {
-  const json = await fetchJson<unknown>(budget, `${BASE}/networks/bsc/new_pools?page=1`, { headers: HEADERS });
+  const json = await fetchJson<unknown>(budget, `${BASE}/networks/bsc/new_pools?page=1`, { headers: HEADERS, cooldown: true });
   return tokensFromPools(json);
 }

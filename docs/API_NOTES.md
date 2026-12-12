@@ -1,8 +1,9 @@
 # API notes (what was verified, and what was not)
 
-Researched on 2026-12-08/09. Shell network access is blocked in the build sandbox, so NO endpoint below was
-called live. "Docs" = read from the vendor documentation; "memory" = recalled, not re-checked.
-The first live run is the real test: watch `/status` in Telegram and `wrangler tail` for HTTP errors.
+Researched on 2026-12-08/09 and 2026-12-11/12. Shell network access is blocked in the build sandbox, so NO endpoint
+below was called live. "Docs" = read from the vendor documentation; "articles" = vendor-authored articles / registry
+listings; "memory" = recalled, not re-checked.
+The first live run is the real test: send `/selftest` in Telegram, then watch `/status` and `wrangler tail` for HTTP errors.
 
 ## Cloudflare (docs)
 | Limit | Free | Paid ($5/mo) |
@@ -19,7 +20,54 @@ The code counts both budgets (`SUBREQUEST_LIMIT`, `D1_QUERY_LIMIT` in wrangler.t
 The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can exceed it. If the logs show
 "exceeded CPU", switch to Workers Paid and raise both limits (e.g. 900 / 900).
 
-## Mobula (docs) - wallet discovery
+## DexTrading MCP (docs page + articles; NOT called live) - main wallet source
+- Site: https://dextrading.com (Next.js DEX analytics). Its keyless, read-only MCP server is `POST https://dextrading.com/api/mcp`
+  (stateless JSON-RPC 2.0, one `tools/call` per POST; headers `content-type: application/json` and
+  `accept: application/json, text/event-stream`; the result is `result.content[0].text`, a JSON string; errors may come as
+  `error` or `result.isError`). The client also accepts an SSE body (`data: {...}` lines) and JSON embedded in prose.
+- Exactly 5 tools are documented (dextrading.com/mcp, Glama listing, vendor articles): `find_traders_to_copy`
+  (`chain`, `period` 24h|7d|30d, `limit`, `style`), `trader_report_card` (`wallet`, `chain`), `compare_traders`,
+  `build_copy_squad`, `smart_money_buying_now` (`chain`, `period` 24h|7d, `limit` <= 15). The bot uses three of them
+  (`style` is NOT sent: its value set is unknown).
+- **There is no token security, price or liquidity tool.** Token pages (`/tokens/bsc/<0x...>`) and wallet pages
+  (`/wallet/<addr>`) are HTML; the safety check is computed in the browser. No public JSON endpoint behind them was found.
+  If you find one in the browser Network tab, it can be wired in as another source.
+- Documented trader fields (from vendor examples): `wallet, rank (text), style, profitTakenUsd, allInUsd (incl. unsold),
+  winRatePct, wins, losses, medianHold (text such as "1.9 h"), bestCoin{coin, multiple, shareOfProfitPct}, verdict
+  (the only seen value is "good pick"), cautions[]`; report card: `wallet, verdict, rankings[{period, rank, winRatePct}], reportCard{...}`.
+  NOT documented (so never required): wallet age, win streak, ROI, trade timestamps. `parseTrader` reads aliases
+  (`address`, `winRate` as a fraction, `medianHoldMin`, ...) and accepts "$6.12M", "+8.2%", "x3.4", "1.9 h" style strings.
+- Not verified: the real response envelope; whether `smart_money_buying_now` returns token contract addresses (if it only
+  returns symbols, the stage-1 feed from it is silently empty and `/selftest` says "0 addresses"); whether the ranking
+  has a rate limit (calls are throttled by `DT_RANK_EVERY_MIN` / `DT_COINS_EVERY_MIN` and paused on 429).
+
+## DexPaprika (official docs read 2026-12-12; NOT called live) - keyless market-data fallback
+- Base `https://api.dexpaprika.com`, network id `bsc`. Keyless: a rolling 30-day credit allowance and a per-minute rate (earlier reading of the docs:
+  about 15 requests/minute and 10,000 credits per IP; the current figures are on dexpaprika.com/api/pricing), one credit per request.
+  So it is only a fallback: `MARKET_FALLBACK_MAX` tokens per run, sequential, stops at the first 429.
+- `GET /networks/bsc/tokens/{addr}` -> `{id, name, symbol, decimals, added_at, summary:{price_usd, fdv, liquidity_usd, pools, "24h"|"6h"|"1h"|"30m"|"15m"|"5m": {volume_usd, buys, sells, txns, last_price_usd_change}}}`.
+  The field docs call `last_price_usd_change` a PERCENT change (examples 50, 10, 2, -0.5), but the docs' JUP response example omits it.
+  If a real answer has none of them, the market gets the label `nochange`: `/selftest` shows a warning and the cycle notes that such tokens cannot pass the pump filter
+  (security, price and liquidity are still read, so the fallback still serves positions and signals).
+- `GET /networks/bsc/pools/search` (documented in the "pool filtering" tutorial). Parameters used: `token_address`, `order_by=volume_usd_24h|price_change_percentage_1h`,
+  `sort=desc`, `limit` (default 50, max 100), `liquidity_usd_min`, `volume_usd_24h_min`. Other documented filters: `price_change_percentage_{5m,1h,6h,24h,48h}_{min,max}`,
+  `txns_24h_min`, `created_after` (free/keyless tiers do not see the last hour), `dex_name`. Paging by `cursor` needs a key.
+  Pool item: `id` (pool address), `dex_id`, `dex_name`, `created_at`, `volume_usd_24h`, `liquidity_usd`, `price_usd`, `transactions_24h`, `tokens[]` (the docs' sample shows it empty,
+  so `tokens[].id` is assumed; if it is missing the pool is ignored and the price is kept).
+- Not verified live: the real response envelope, and `tokens[].id`. `/selftest` compares the CAKE price from DexPaprika with DexScreener and warns when they differ by > 10 %.
+- Fallback markets carry the label `dexpaprika`, `priceNative = 0` and no pair/quote info unless the pool answer provides it: live buys are refused for them
+  (WBNB / PancakeSwap V2 only), the liquidity-drop exit is skipped for them, and a token missing from the fallback answer is never treated as rugged.
+
+## HTTP 429 handling (design; the cause is a HYPOTHESIS)
+- Suspected cause: Cloudflare Workers egress IPs are shared and free APIs rate-limit per IP; Workers send no User-Agent by default.
+  GoPlus can answer HTTP 200 with body `code: 4029` for the same thing.
+- Behaviour (`src/http.ts`, `src/core/ctx.ts`): default `User-Agent`; a 429 without a short `Retry-After` is not retried; the host rests for
+  `Retry-After` or 2 min, doubling (up to 30 min) when it limits again within 15 min of the previous pause; the pause is stored in D1
+  (`kv` key `cool:<host>`), so later cron runs skip the host without spending subrequests; one success clears it; `/selftest` clears all pauses.
+  Only hosts whose calls pass `cooldown: true` participate (GeckoTerminal, DexScreener, DexPaprika, GoPlus, honeypot.is, DexTrading).
+  RPC and Telegram calls never use it.
+
+## Mobula (docs) - optional extra wallet source (only when `MOBULA_API_KEY` is set)
 - Base `https://api.mobula.io/api/2`, header `Authorization: <key>` (raw key, no Bearer). Free: 10,000 credits/month, 1 request/second.
 - BNB Smart Chain = `evm:56`. Chain parameter names conflict in the docs (`blockchain`/`chainId` on token endpoints,
   `blockchains`/`chainIds` on wallet endpoints): the client sends both and remembers the working variant.
@@ -69,7 +117,8 @@ The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can 
 - The Cloudflare token needs the "Edit Cloudflare Workers" template plus Account -> D1 -> Edit.
 
 ## Not verified (checked only by mocks)
-1. Every third-party response shape above (DexScreener, GeckoTerminal, GoPlus, honeypot.is, Mobula, DEXTools): run `/selftest` in Telegram right after the first deploy.
+1. Every third-party response shape above (DexTrading, DexPaprika, DexScreener, GeckoTerminal, GoPlus, honeypot.is, Mobula, DEXTools): run `/selftest` in Telegram right after the first deploy.
+   DexTrading and DexPaprika are the newest and least certain: their field names come from articles/docs, not from a live call.
 2. Mobula `percentageOfTotalSupply` units, and the Mobula chain parameter names (the client tries the variants and remembers the one that works).
 3. The `viem` package (`viem/accounts` `privateKeyToAccount().signTransaction`) was not installed in the build sandbox (network off); CI installs it and typechecks.
 4. The 10 ms CPU limit of Workers Free: could not be measured locally. Use Workers Paid for the full cycle.

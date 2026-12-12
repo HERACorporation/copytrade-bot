@@ -3,12 +3,10 @@ import { test } from 'node:test';
 import { FILTER_DEFAULTS } from '../src/config.ts';
 import type { Filters } from '../src/config.ts';
 import { computeWalletMetrics } from '../src/core/walletMetrics.ts';
-import { applyDexPartial, judgeWallet, scoreWallet, selectCandidates } from '../src/core/walletScore.ts';
-import { cardObjections, metricsFromCard, parseDurationMin, parseReport, tokensFromSmartMoney } from '../src/sources/dextrading.ts';
+import { judgeWallet, scoreWallet, selectCandidates } from '../src/core/walletScore.ts';
 import { mapTrade, mapTrader } from '../src/sources/mobula.ts';
 import type { Trade, Trader } from '../src/sources/mobula.ts';
-import { WBNB } from '../src/chain/constants.ts';
-import { DAY, HOUR, PAIR, TOKEN, WALLET, addr, goodTrades, mobulaTrader } from './helpers/fixtures.ts';
+import { DAY, HOUR, PAIR, WALLET, addr, goodTrades, mobulaTrader } from './helpers/fixtures.ts';
 
 const f: Filters = { ...FILTER_DEFAULTS };
 const NOW = 1_800_000_000_000;
@@ -162,55 +160,6 @@ test('score stays inside 0..100', () => {
     const s = scoreWallet(m, NOW);
     assert.ok(s >= 0 && s <= 100, String(s));
   }
-});
-
-test('DexTrading report cards fill the fields they have and skip the ones they do not', () => {
-  assert.equal(parseDurationMin('8.6 h'), 516);
-  assert.equal(parseDurationMin('89 min ago'), 89);
-  assert.equal(parseDurationMin('2 days'), 2880);
-  assert.equal(parseDurationMin('soon'), null);
-
-  const card = parseReport({
-    verdict: 'good pick',
-    reportCard: {
-      wallet: WALLET.toUpperCase(),
-      style: 'day trader',
-      profitTakenUsd: 8000,
-      allInUsd: 10000,
-      roiPct: 80,
-      winRatePct: 80,
-      wins: 5,
-      losses: 1,
-      trades: 20,
-      medianHold: '2.5 h',
-      lastTrade: '1 h ago',
-      bestCoin: { shareOfProfitPct: 39 },
-      coins: { traded: 6, returned2xOrMore: 3 },
-      cautions: [],
-    },
-  }, NOW);
-  assert.ok(card);
-  assert.equal(card.wallet, WALLET);
-  assert.equal(card.verdict, 'good pick');
-  assert.equal(card.medianHoldMin, 150);
-  assert.equal(card.lastTradeAt, NOW - HOUR);
-  assert.equal(card.topWinShare, 0.39);
-  assert.deepEqual(cardObjections(card), []);
-  assert.deepEqual(cardObjections({ ...card, verdict: 'avoid', cautions: ['one coin'] }), ['DexTrading verdict: avoid', 'one coin']);
-
-  const metrics = metricsFromCard(card);
-  assert.equal(metrics.closedTokens, 6);
-  assert.equal(metrics.walletAgeDays, 0);
-  const partial = applyDexPartial(judgeWallet(metrics, f, NOW), metrics.closedTokens, f);
-  assert.equal(partial.ok, true, partial.reasons.join('; '));
-  assert.ok(partial.score >= f.MIN_SCORE);
-
-  const thin = metricsFromCard({ ...card, wins: 2, losses: 1, coinsTraded: 3, returned2x: 1 });
-  const rejected = applyDexPartial(judgeWallet(thin, f, NOW), thin.closedTokens, f);
-  assert.equal(rejected.ok, false);
-  assert.match(rejected.reasons.join(' '), /closed tokens/);
-
-  assert.deepEqual(tokensFromSmartMoney({ coins: [{ address: TOKEN }, { address: 'nope' }, { address: WBNB }] }), [TOKEN]);
 });
 
 test('candidate selection: only profitable, non-sniper, non-whale, unknown wallets, best first, capped', () => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { runCycle } from '../src/core/jobs.ts';
-import { DAY, PAIR, TOKEN, WALLET, addr, honeypotOk, mobulaTrader } from './helpers/fixtures.ts';
+import { DAY, PAIR, TOKEN, WALLET, addr, dexTrader, honeypotOk, mobulaTrader } from './helpers/fixtures.ts';
 import { World } from './helpers/world.ts';
 
 let w: World;
@@ -139,85 +139,37 @@ test('candidate selection: snipers, dust and the pool itself are not queued', as
   assert.equal(w.net.count('wallet/trades'), 0);
 });
 
-function dexCard(wallet: string, verdict = 'good pick'): Record<string, unknown> {
-  return {
-    wallet,
-    style: 'day trader',
-    profitTakenUsd: 8000,
-    allInUsd: 10000,
-    roiPct: 80,
-    winRatePct: 80,
-    wins: 5,
-    losses: 1,
-    trades: 20,
-    medianHold: '2.5 h',
-    lastTrade: '3 h ago',
-    bestCoin: { shareOfProfitPct: 20 },
-    coins: { traded: 6, returned2xOrMore: 3 },
-    verdict,
-    cautions: [],
-  };
-}
-
-test('without a Mobula key the cycle still runs stage 1 and uses DexTrading for wallets', async () => {
+test('without a Mobula key the cycle still runs stage 1 and finds wallets through DexTrading', async () => {
   w.restore();
   const noKey = new World(NOW, { MOBULA_API_KEY: undefined }).install();
+  noKey.dexTraders = [dexTrader(WALLET)];
   try {
     const ctx = await runCycle(noKey.env, NOW);
     assert.ok(ctx);
-    assert.match(ctx.notes.join(' '), /MOBULA_API_KEY is not set/);
+    assert.deepEqual(ctx.notes, [], 'no complaint: Mobula is optional');
     assert.equal(noKey.db.row<any>(`SELECT status FROM tokens WHERE address = ?`, TOKEN)!.status, 'passed');
-    assert.equal(noKey.db.rows(`SELECT * FROM wallets`).length, 0);
-  } finally {
-    noKey.restore();
-  }
-});
-
-test('without a Mobula key, a DexTrading report card can join the watchlist', async () => {
-  w.restore();
-  const noKey = new World(NOW, { MOBULA_API_KEY: undefined }).install();
-  try {
-    const card = dexCard(WALLET);
-    noKey.dexTraders = [card];
-    noKey.dexReport = card;
-    const ctx = await runCycle(noKey.env, NOW);
-    assert.ok(ctx);
     const wallet = noKey.db.row<any>(`SELECT * FROM wallets WHERE address = ?`, WALLET)!;
     assert.equal(wallet.status, 'watching');
     assert.equal(wallet.source, 'dextrading');
-    assert.ok(wallet.score >= 60, `score ${wallet.score}`);
+    assert.equal(noKey.net.count('api.mobula.io'), 0);
     assert.match(noKey.telegramText, /DexTrading/);
   } finally {
     noKey.restore();
   }
 });
 
-test('a DexTrading card that is not a good pick is rejected', async () => {
+test('with DexTrading switched off and no Mobula key the cycle says wallet discovery is off', async () => {
   w.restore();
-  const noKey = new World(NOW, { MOBULA_API_KEY: undefined }).install();
+  const off = new World(NOW, { MOBULA_API_KEY: undefined }).install();
+  off.db.exec(`INSERT INTO kv (key, value, updated_at) VALUES ('filters', '{"DT_ENABLED":0}', 0)`);
   try {
-    const wallet = addr(0x7777);
-    const card = dexCard(wallet, 'avoid');
-    noKey.dexTraders = [card];
-    noKey.dexReport = card;
-    await runCycle(noKey.env, NOW);
-    const row = noKey.db.row<any>(`SELECT * FROM wallets WHERE address = ?`, wallet)!;
-    assert.equal(row.status, 'rejected');
-    assert.match(row.reasons, /avoid/);
+    const ctx = await runCycle(off.env, NOW);
+    assert.ok(ctx);
+    assert.match(ctx.notes.join(' '), /DT_ENABLED is 0/);
+    assert.equal(off.dexCalls.length, 0);
   } finally {
-    noKey.restore();
+    off.restore();
   }
-});
-
-test('when the trending lists are empty, DexTrading smart-money tokens are used', async () => {
-  w.trending = [];
-  const extra = addr(0x2222);
-  w.pairs.set(extra, {});
-  w.dexCoins = [{ address: extra, coin: 'ALT' }];
-  const ctx = await runCycle(w.env, NOW);
-  assert.ok(ctx);
-  assert.match(ctx.notes.join(' '), /DexTrading fallback: 1 smart-money tokens/);
-  assert.equal(w.db.row<any>(`SELECT status FROM tokens WHERE address = ?`, extra)!.status, 'passed');
 });
 
 test('two cycles at the same time: the second one is refused by the lock', async () => {

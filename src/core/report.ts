@@ -2,6 +2,7 @@ import { all, one } from '../db.ts';
 import { dur, localDay, localHour, localTime, pct } from '../format.ts';
 import { DAY_MS, utcDay } from '../util.ts';
 import type { Ctx } from './ctx.ts';
+import type { DexSyncResult } from './dtWallets.ts';
 import type { DiscoveryResult } from './discovery.ts';
 import { modeFa, tokenLink } from './messages.ts';
 import { simulatedResult } from './positions.ts';
@@ -12,6 +13,7 @@ export interface CycleSummary {
   discovery?: DiscoveryResult;
   queued?: { scanned: number; queued: number };
   analysis?: AnalysisResult;
+  dex?: DexSyncResult;
 }
 
 /** Profit or loss of an open position at its last known price, after taxes. */
@@ -49,6 +51,9 @@ function cycleLines(c: CycleSummary): string[] {
     );
   }
   if (c.queued && c.queued.queued > 0) lines.push(`👀 ${c.queued.queued} کیف پول کاندید از ${c.queued.scanned} توکن به صف بررسی اضافه شد`);
+  if (c.dex && (c.dex.added > 0 || c.dex.dropped > 0)) {
+    lines.push(`🧭 DexTrading: ${c.dex.added} کیف پول اضافه، ${c.dex.dropped} حذف (از ${c.dex.ranked} تریدر رتبه‌بندی‌شده)`);
+  }
   if (c.analysis && (c.analysis.added > 0 || c.analysis.dropped > 0)) {
     lines.push(`👛 واچ‌لیست: ${c.analysis.added} اضافه، ${c.analysis.dropped} حذف`);
   }
@@ -149,8 +154,10 @@ export async function maybeDailyReport(ctx: Ctx): Promise<void> {
   }
   if (best) lines.push(`🏆 بهترین: ${tokenLink(best.symbol, best.token)} ${pct(best.pnl_pct, 1)}`);
   if (worst && worst.token !== best?.token) lines.push(`💔 بدترین: ${tokenLink(worst.symbol, worst.token)} ${pct(worst.pnl_pct, 1)}`);
-  const used = ctx.kv.num(`mobula:credits:${utcDay(ctx.now)}`);
-  lines.push(`🔑 اعتبار Mobula امروز: ${used} از ${f.MOBULA_DAILY_CREDITS}`);
+  if (ctx.env.MOBULA_API_KEY) {
+    const used = ctx.kv.num(`mobula:credits:${utcDay(ctx.now)}`);
+    lines.push(`🔑 اعتبار Mobula امروز: ${used} از ${f.MOBULA_DAILY_CREDITS}`);
+  }
   ctx.out.push(lines.join('\n'));
 }
 

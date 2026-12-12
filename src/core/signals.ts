@@ -1,7 +1,7 @@
 import { SELECTOR, decodeUint } from '../chain/abi.ts';
 import { all, placeholders, stmt } from '../db.ts';
 import { pct, usd } from '../format.ts';
-import { fetchMarkets } from '../sources/dexscreener.ts';
+import { fetchMarketsAny } from '../sources/markets.ts';
 import type { D1Stmt, SecurityVerdict, TokenMarket } from '../types.ts';
 import { errMsg } from '../util.ts';
 import { note, type Ctx } from './ctx.ts';
@@ -110,7 +110,9 @@ async function evaluateLive(ctx: Ctx, live: SignalRow[], statements: D1Stmt[], s
   const tokens = [...new Set(live.map((s) => s.token))];
   let markets: Map<string, TokenMarket>;
   try {
-    markets = await fetchMarkets(ctx.budget, tokens);
+    const res = await fetchMarketsAny(ctx.budget, tokens, { fallbackMax: f.MARKET_FALLBACK_MAX, full: true });
+    markets = res.markets;
+    if (res.source === 'dexpaprika') note(ctx, `signals: prices from DexPaprika (DexScreener unavailable), ${markets.size} of ${tokens.length} tokens`);
   } catch (error) {
     note(ctx, `DexScreener (signals): ${errMsg(error)}`);
     result.pending += live.length;

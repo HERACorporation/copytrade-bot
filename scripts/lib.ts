@@ -4,7 +4,7 @@
 export const REQUIRED_SECRETS = ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_WEBHOOK_SECRET'] as const;
 
 /** The bot runs without them but cannot do its job: the deploy continues with a warning. */
-export const RECOMMENDED_SECRETS = ['BSC_RPC_URL', 'MOBULA_API_KEY'] as const;
+export const RECOMMENDED_SECRETS = ['BSC_RPC_URL'] as const; // wallets come from DexTrading (no key); Mobula is optional
 
 /** Everything that is uploaded to the Worker as a secret (Cloudflare account credentials are not). */
 export const WORKER_SECRETS = [
@@ -43,7 +43,7 @@ export function validateEnv(env: Env, tradeMode: string): Validation {
   const token = clean(env.TELEGRAM_BOT_TOKEN);
   if (token && !/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) errors.push('TELEGRAM_BOT_TOKEN does not look like a BotFather token (123456:ABC...)');
   for (const name of RECOMMENDED_SECRETS) {
-    if (!clean(env[name])) warnings.push(`${name} is not set: the bot will start but ${name === 'BSC_RPC_URL' ? 'cannot watch wallets on the chain' : 'cannot discover wallets'} (see /status)`);
+    if (!clean(env[name])) warnings.push(`${name} is not set: the bot will start but cannot watch wallets on the chain (see /status)`);
   }
   const key = clean(env.PRIVATE_KEY);
   if (key && !/^(0x)?[0-9a-fA-F]{64}$/.test(key)) errors.push('PRIVATE_KEY must be 64 hex characters (with or without 0x)');

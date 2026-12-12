@@ -120,3 +120,61 @@ export function goodTrades(now: number, opts: { count?: number } = {}): any[] {
   }
   return out.sort((a, b) => b.date - a.date);
 }
+
+/** One row of DexTrading's find_traders_to_copy / report card, with the documented fields only (no ROI, no trade count). */
+export const dexTrader = (wallet = WALLET, over: Record<string, unknown> = {}): any => ({
+  wallet,
+  rank: '#3 of 5,000 (top 1%)',
+  style: 'day trader',
+  profitTakenUsd: 18_400,
+  allInUsd: 15_900,
+  winRatePct: 72,
+  wins: 18,
+  losses: 7,
+  medianHold: '1.9 h',
+  bestCoin: { coin: 'PEPE2', multiple: 11.5, shareOfProfitPct: 34 },
+  verdict: 'good pick',
+  cautions: [],
+  ...over,
+});
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+/** DexPaprika GET /networks/bsc/tokens/{address} */
+export const paprikaToken = (o: { token?: string; symbol?: string; priceUsd?: number; liquidity?: number; h1?: number; h6?: number; h24?: number; createdAt?: number; mcap?: number; vol24?: number; buys?: number; sells?: number } = {}): any => ({
+  id: o.token ?? TOKEN,
+  name: 'Meme Coin',
+  symbol: o.symbol ?? 'MEME',
+  decimals: 18,
+  added_at: iso(o.createdAt ?? Date.now() - 3 * DAY),
+  summary: {
+    price_usd: o.priceUsd ?? 0.0003,
+    fdv: o.mcap ?? 1_500_000,
+    liquidity_usd: o.liquidity ?? 80_000,
+    pools: 2,
+    '24h': { volume_usd: o.vol24 ?? 300_000, buys: 900, sells: 700, txns: 1600, last_price_usd_change: o.h24 ?? 260 },
+    '6h': { volume_usd: 120_000, buys: 400, sells: 300, txns: 700, last_price_usd_change: o.h6 ?? 120 },
+    '1h': { volume_usd: 30_000, buys: o.buys ?? 80, sells: o.sells ?? 60, txns: 140, last_price_usd_change: o.h1 ?? 45 },
+    '5m': { volume_usd: 3_000, buys: 6, sells: 5, txns: 11, last_price_usd_change: 2 },
+  },
+});
+
+/** DexPaprika GET /networks/bsc/pools/search?token_address=... */
+export const paprikaPools = (o: { token?: string; pair?: string; createdAt?: number; dexId?: string } = {}): any => ({
+  results: [
+    {
+      id: o.pair ?? PAIR,
+      dex_id: o.dexId ?? 'pancakeswap_v2',
+      dex_name: 'PancakeSwap v2',
+      chain: 'bsc',
+      created_at: iso(o.createdAt ?? Date.now() - 3 * DAY),
+      volume_usd_24h: 300_000,
+      liquidity_usd: 80_000,
+      tokens: [
+        { id: o.token ?? TOKEN, chain: 'bsc' },
+        { id: WBNB, chain: 'bsc' },
+      ],
+    },
+  ],
+  has_next_page: false,
+});

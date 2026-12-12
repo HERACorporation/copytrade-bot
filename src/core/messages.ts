@@ -1,5 +1,7 @@
 import { dur, esc, links, pct, price, short, usd } from '../format.ts';
+import type { DexTrader } from '../sources/dextrading.ts';
 import type { SecurityVerdict, TokenMarket, WalletMetrics } from '../types.ts';
+import { closedCoins } from './dexScore.ts';
 import { ageMinutes } from './tokenFilter.ts';
 import type { PositionRow, WalletRowFull } from './rows.ts';
 
@@ -37,7 +39,22 @@ export function msgWalletAdded(address: string, score: number, m: WalletMetrics)
     `• PnL تحقق‌یافته: <b>${usd(m.realizedPnlUsd)}</b> | ROI: ${pct(m.roi * 100)}`,
     `• بُردهای بالای +۵۰٪: ${m.bigWins} | بیشترین برد پشت‌سرهم: ${m.winStreak}`,
     `• روز فعال: ${m.activeDays} | سن کیف پول: ${m.walletAgeDays.toFixed(0)} روز | میانه نگهداری: ${holdText(m.medianHoldMin)}`,
-    m.labels.includes('dextrading') ? '• منبع: DexTrading (سن کیف پول، روزهای فعال و استریک در این گزارش نیست)' : '',
+  ].join('\n');
+}
+
+/** A wallet that joined the watchlist from a DexTrading report card (the card has no wallet age, streak or ROI). */
+export function msgDexWalletAdded(card: DexTrader, score: number): string {
+  const closed = closedCoins(card);
+  const best = card.bestCoin;
+  return [
+    '✅ <b>کیف پول جدید از DexTrading به واچ‌لیست اضافه شد</b>',
+    `${walletLink(card.wallet)} — امتیاز <b>${score}</b> از ۱۰۰${card.style ? ` · سبک: ${esc(card.style)}` : ''}`,
+    `• Win rate: <b>${card.winRatePct === null ? '—' : card.winRatePct.toFixed(0) + '%'}</b>${card.wins !== null && card.losses !== null ? ` (${card.wins} برد / ${card.losses} باخت)` : closed !== null ? ` (${closed} کوین بسته‌شده)` : ''}`,
+    `• سود برداشت‌شده: <b>${card.profitTakenUsd === null ? '—' : usd(card.profitTakenUsd)}</b> | با احتساب کوین‌های نفروخته: ${card.allInUsd === null ? '—' : usd(card.allInUsd)}`,
+    `• میانه نگهداری: ${holdText(card.medianHoldMin)}${best && best.multiple !== null ? ` | بهترین کوین: ×${best.multiple.toFixed(1)}${best.sharePct !== null ? ` (${best.sharePct.toFixed(0)}٪ سود)` : ''}` : ''}`,
+    card.verdict ? `• نظر DexTrading: ${esc(card.verdict)}` : '',
+    card.cautions.length > 0 ? `• هشدارها: ${card.cautions.slice(0, 3).map(esc).join(' ؛ ')}` : '',
+    '• توجه: سن کیف پول، استریک برد و ROI در این منبع نیست.',
   ].filter((line) => line !== '').join('\n');
 }
 

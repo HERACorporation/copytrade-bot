@@ -55,7 +55,7 @@ export async function fetchMarkets(budget: Budget, addresses: string[]): Promise
   const unique = [...new Set(addresses.map(lc).filter(isAddress))];
   const out = new Map<string, TokenMarket>();
   for (const group of chunk(unique, 30)) {
-    const json = await fetchJson<unknown>(budget, `${BASE}/tokens/v1/bsc/${group.join(',')}`);
+    const json = await fetchJson<unknown>(budget, `${BASE}/tokens/v1/bsc/${group.join(',')}`, { cooldown: true });
     for (const [address, market] of parsePairs(json, group)) out.set(address, market);
   }
   return out;

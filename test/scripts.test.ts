@@ -37,9 +37,11 @@ test('format mistakes are caught before anything is deployed', () => {
 });
 
 test('warnings for the recommended secrets and for a live/paper mismatch', () => {
-  const { errors, warnings } = validateEnv({ ...good, BSC_RPC_URL: '', MOBULA_API_KEY: ' ' }, 'paper');
+  const { errors, warnings } = validateEnv({ ...good, BSC_RPC_URL: '' }, 'paper');
   assert.equal(errors.length, 0);
-  assert.equal(warnings.length, 2);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings.join(), /BSC_RPC_URL/);
+  assert.deepEqual(validateEnv({ ...good, MOBULA_API_KEY: ' ' }, 'paper'), { errors: [], warnings: [] }, 'Mobula is optional now');
   assert.match(validateEnv(good, 'live').warnings.join(), /live.*PRIVATE_KEY/);
   assert.match(validateEnv({ ...good, PRIVATE_KEY: '1'.repeat(64) }, 'paper').warnings.join(), /never used/);
   assert.deepEqual(validateEnv({ ...good, PRIVATE_KEY: '0x' + 'a'.repeat(64) }, 'live'), { errors: [], warnings: [] });

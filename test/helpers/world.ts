@@ -1,8 +1,8 @@
 import type { Log, Receipt, RpcTx } from '../../src/chain/rpc.ts';
 import type { Env } from '../../src/types.ts';
 import { FakeD1 } from './d1.ts';
-import { DAY, PAIR, TOKEN, WALLET, dexPair, geckoPools, goodTrades, goplusOk, honeypotOk, mobulaTrader } from './fixtures.ts';
-import { MockNet, jsonRpc } from './net.ts';
+import { DAY, PAIR, TOKEN, WALLET, dexPair, geckoPools, goodTrades, goplusOk, honeypotOk, mobulaTrader, paprikaPools, paprikaToken } from './fixtures.ts';
+import { MockNet, jsonRpc, status } from './net.ts';
 import { BNB, PANCAKE_V2_ROUTER, receipt, rpcTx, transferLog, txHash, withdrawalLog, word } from './chain.ts';
 
 /** Pair address of a token in the fake market (TOKEN keeps the fixture's PAIR). */
@@ -35,8 +35,13 @@ export class World {
   trades: () => unknown[];
   // DexTrading MCP payloads (the JSON inside result.content[0].text)
   dexTraders: unknown[] = [];
-  dexReport: unknown = null;
+  dexReports = new Map<string, unknown>(); // trader_report_card answer per wallet
   dexCoins: unknown[] = [];
+  dexTradingStatus = 200; // HTTP status of dextrading.com
+  dexTradingSse = false; // answer as a server-sent-events stream
+  dexCalls: { name: string; args: any }[] = [];
+  // DexPaprika answers from the same fake market as DexScreener
+  paprikaStatus = 200;
   // chain
   head = 1000;
   logs: Log[] = [];
@@ -103,13 +108,29 @@ export class World {
     net.on('api.mobula.io/api/2/token/trader-positions', () => ({ data: this.traders }));
     net.on('api.mobula.io/api/2/wallet/trades', () => ({ data: this.trades() }));
     net.on('dextrading.com/api/mcp', (call) => {
-      const name = call.body?.params?.name;
-      const payload = name === 'find_traders_to_copy'
-        ? { traders: this.dexTraders }
-        : name === 'trader_report_card'
-          ? { reportCard: this.dexReport }
-          : { coins: this.dexCoins };
-      return { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } };
+      if (this.dexTradingStatus !== 200) return new Response('{}', { status: this.dexTradingStatus });
+      const name = String(call.body?.params?.name);
+      const args = call.body?.params?.arguments ?? {};
+      this.dexCalls.push({ name, args });
+      const payload =
+        name === 'find_traders_to_copy'
+          ? { traders: this.dexTraders, rankedAt: '2026-12-10T00:00:00Z' }
+          : name === 'trader_report_card'
+            ? (this.dexReports.get(String(args.wallet).toLowerCase()) ?? { wallet: args.wallet, verdict: '', rankings: [], reportCard: {} })
+            : { coins: this.dexCoins };
+      const message = { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } };
+      return this.dexTradingSse ? new Response(`event: message\ndata: ${JSON.stringify(message)}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } }) : message;
+    });
+    net.on('api.dexpaprika.com', (call) => {
+      if (this.paprikaStatus !== 200) return new Response('{}', { status: this.paprikaStatus });
+      const byToken = /\/tokens\/(0x[0-9a-f]{40})/i.exec(call.url)?.[1]?.toLowerCase();
+      if (byToken) {
+        const o = this.pairs.get(byToken);
+        return o ? paprikaToken({ token: byToken, ...o, createdAt: this.now - 3 * DAY }) : status(404);
+      }
+      const wanted = /token_address=(0x[0-9a-f]{40})/i.exec(call.url)?.[1]?.toLowerCase();
+      if (wanted && this.pairs.has(wanted)) return paprikaPools({ token: wanted, pair: pairOf(wanted), createdAt: this.now - 3 * DAY });
+      return { results: [], has_next_page: false };
     });
     net.on('api.telegram.org', (call) => {
       if (this.telegramStatus !== 200) return new Response('{}', { status: this.telegramStatus });

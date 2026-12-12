@@ -1,6 +1,6 @@
 import type { Filters } from '../config.ts';
 import { all, stmt } from '../db.ts';
-import { fetchMarkets } from '../sources/dexscreener.ts';
+import { fetchMarketsAny } from '../sources/markets.ts';
 import type { D1Stmt, TokenMarket } from '../types.ts';
 import { errMsg } from '../util.ts';
 import { note, type Ctx } from './ctx.ts';
@@ -170,8 +170,10 @@ export async function managePositions(ctx: Ctx): Promise<ManageResult> {
   let markets = new Map<string, TokenMarket>();
   let marketsOk = false;
   try {
-    markets = await fetchMarkets(ctx.budget, positions.map((p) => p.token));
-    marketsOk = true;
+    const res = await fetchMarketsAny(ctx.budget, positions.map((p) => p.token), { fallbackMax: f.MARKET_FALLBACK_MAX, full: false });
+    markets = res.markets;
+    marketsOk = res.complete; // a token missing from the fallback's few answers proves nothing, so it never counts as "gone"
+    if (!res.complete) note(ctx, `prices from DexPaprika (DexScreener unavailable): ${markets.size} of ${positions.length}`);
   } catch (error) {
     note(ctx, `prices unavailable: ${errMsg(error)}`);
   }
@@ -201,7 +203,7 @@ export async function managePositions(ctx: Ctx): Promise<ManageResult> {
             peak,
             price: m.priceUsd,
             entryLiquidity: p.entry_liquidity_usd,
-            liquidity: m.liquidityUsd,
+            liquidity: m.labels.includes('dexpaprika') ? (p.entry_liquidity_usd ?? m.liquidityUsd) : m.liquidityUsd, // the fallback counts liquidity differently
             openedAt: p.opened_at,
             leaderSold: p.leader_sold_fraction,
             manual,
